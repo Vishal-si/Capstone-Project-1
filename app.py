@@ -81,8 +81,15 @@ def run_app():
 
     @st.cache_resource
     def load_artifacts():
-        saved = joblib.load(MODEL_PATH)
-        scaler = joblib.load(SCALER_PATH)
+        try:
+            saved = joblib.load(MODEL_PATH)
+            scaler = joblib.load(SCALER_PATH)
+        except Exception as exc:
+            raise RuntimeError(
+                "model.pkl could not be opened. Streamlit Cloud must use Python 3.13 "
+                "and scikit-learn 1.10.0, the same versions that saved this file. "
+                "Keep requirements.txt and .python-version in the app folder, then reboot the app."
+            ) from exc
         return saved["model"], scaler, saved["encoder"], saved["info"]
 
     st.title("Telco Customer Churn Prediction")
