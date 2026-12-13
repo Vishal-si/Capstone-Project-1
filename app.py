@@ -11,6 +11,7 @@ Run main.py first if model.pkl and scaler.pkl are missing.
 from pathlib import Path
 
 import joblib
+import numpy as np
 import pandas as pd
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -29,20 +30,43 @@ INTERNET_ADDON_COLUMNS = [
 ]
 
 
-def transform_features(df, encoder, scaler, categorical_columns):
-    """Same column order used while training in main.py."""
-    encoded = encoder.transform(df[categorical_columns])
-    encoded_df = pd.DataFrame(
-        encoded,
-        columns=encoder.get_feature_names_out(categorical_columns),
-    )
-    scaled = scaler.transform(df[NUMERIC_COLUMNS])
-    scaled_df = pd.DataFrame(scaled, columns=NUMERIC_COLUMNS)
-    binary_df = df[BINARY_COLUMNS].reset_index(drop=True)
-    return pd.concat(
-        [scaled_df.reset_index(drop=True), binary_df, encoded_df.reset_index(drop=True)],
-        axis=1,
-    )
+def feature_vector(row, saved, scaler):
+    """Same column order used while training: scaled numbers, SeniorCitizen, then 0/1 text columns."""
+    raw_numbers = np.array([float(row[col]) for col in NUMERIC_COLUMNS], dtype=np.float64)
+    scaled = (raw_numbers - scaler["mean"]) / scaler["scale"]
+    binary = np.array([float(row[col]) for col in BINARY_COLUMNS], dtype=np.float64)
+    encoded = []
+    for column, categories in zip(saved["categorical_columns"], saved["categories"]):
+        value = str(row[column])
+        encoded.extend(1.0 if value == category else 0.0 for category in categories)
+    return np.concatenate([scaled, binary, np.asarray(encoded, dtype=np.float64)])
+
+
+def tree_probability(tree, values):
+    # Training cast each number to 32-bit, then compared it with the original threshold.
+    values = np.asarray(values, dtype=np.float32).astype(np.float64)
+    node = 0
+    left = tree["left"]
+    right = tree["right"]
+    while int(left[node]) != -1:
+        feature = int(tree["feature"][node])
+        if values[feature] <= tree["threshold"][node]:
+            node = int(left[node])
+        else:
+            node = int(right[node])
+    counts = np.asarray(tree["value"][node], dtype=np.float64).ravel()
+    total = float(counts.sum())
+    if total == 0:
+        return counts
+    return counts / total
+
+
+def churn_probability(saved, scaler, row):
+    values = feature_vector(row, saved, scaler)
+    class_probabilities = [tree_probability(tree, values) for tree in saved["trees"]]
+    average = np.mean(class_probabilities, axis=0)
+    churn_index = list(saved["classes"]).index(1)
+    return float(average[churn_index])
 
 
 def apply_service_rules(row):
@@ -81,16 +105,14 @@ def run_app():
 
     @st.cache_resource
     def load_artifacts():
-        try:
-            saved = joblib.load(MODEL_PATH)
-            scaler = joblib.load(SCALER_PATH)
-        except Exception as exc:
+        saved = joblib.load(MODEL_PATH)
+        scaler = joblib.load(SCALER_PATH)
+        if "trees" not in saved or "mean" not in scaler:
             raise RuntimeError(
-                "model.pkl could not be opened. Streamlit Cloud must use Python 3.13 "
-                "and scikit-learn 1.10.0, the same versions that saved this file. "
-                "Keep requirements.txt and .python-version in the app folder, then reboot the app."
-            ) from exc
-        return saved["model"], scaler, saved["encoder"], saved["info"]
+                "model.pkl is an older scikit-learn file. Upload the new model.pkl and scaler.pkl "
+                "created by the latest main.py, then reboot the app."
+            )
+        return saved, scaler
 
     st.title("Telco Customer Churn Prediction")
     st.write(
@@ -106,7 +128,8 @@ def run_app():
         st.code("python main.py", language="powershell")
         st.stop()
 
-    model, scaler, encoder, info = load_artifacts()
+    saved, scaler = load_artifacts()
+    info = saved["info"]
     options = info["category_options"]
 
     with st.sidebar:
@@ -265,25 +288,19 @@ def run_app():
     for note in notes:
         st.info(note)
 
-    features = transform_features(
-        pd.DataFrame([row]),
-        encoder,
-        scaler,
-        info["categorical_columns"],
-    )
-    prediction = int(model.predict(features)[0])
-    churn_probability = float(model.predict_proba(features)[0][1])
+    probability = churn_probability(saved, scaler, row)
+    prediction = 1 if probability >= 0.5 else 0
 
     st.subheader("Prediction")
     if prediction == 1:
-        st.error(f"This customer is likely to churn. Probability: {churn_probability:.1%}")
+        st.error(f"This customer is likely to churn. Probability: {probability:.1%}")
     else:
-        st.success(f"This customer is likely to stay. Probability of churn: {churn_probability:.1%}")
+        st.success(f"This customer is likely to stay. Probability of churn: {probability:.1%}")
 
-    st.progress(min(max(churn_probability, 0.0), 1.0))
+    st.progress(min(max(probability, 0.0), 1.0))
     result_cols = st.columns(2)
-    result_cols[0].metric("Churn probability", f"{churn_probability:.1%}")
-    result_cols[1].metric("Stay probability", f"{1 - churn_probability:.1%}")
+    result_cols[0].metric("Churn probability", f"{probability:.1%}")
+    result_cols[1].metric("Stay probability", f"{1 - probability:.1%}")
 
     with st.expander("Values sent to the model"):
         st.json(row)

@@ -1,8 +1,7 @@
-# Same versions that created model.pkl. A different scikit-learn build cannot open that file.
-pandas==3.1.2
-numpy==2.5.5
-scikit-learn==1.10.0
-matplotlib==3.11.2
-seaborn==0.13.2
-streamlit==1.68.0
-joblib==1.6.0
+pandas>=2.2
+numpy>=1.26
+scikit-learn>=1.4
+matplotlib>=3.8
+seaborn>=0.13
+streamlit>=1.32
+joblib>=1.3

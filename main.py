@@ -13,6 +13,7 @@ from pathlib import Path
 
 import joblib
 import matplotlib
+import numpy as np
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -100,6 +101,36 @@ def transform_features(df, encoder, scaler, categorical_columns):
         [scaled_df.reset_index(drop=True), binary_df, encoded_df.reset_index(drop=True)],
         axis=1,
     )
+
+
+def pack_tree(tree):
+    """Copy one tree into plain arrays. These open on any Python version."""
+    return {
+        "feature": np.asarray(tree.feature, dtype=np.int16),
+        "threshold": np.asarray(tree.threshold, dtype=np.float64),
+        "left": np.asarray(tree.children_left, dtype=np.int32),
+        "right": np.asarray(tree.children_right, dtype=np.int32),
+        "value": np.asarray(tree.value, dtype=np.float64),
+    }
+
+
+def pack_saved_model(model, encoder, categorical_columns, info):
+    """model.pkl stores numbers only, not a scikit-learn object."""
+    return {
+        "trees": [pack_tree(estimator.tree_) for estimator in model.estimators_],
+        "classes": [int(value) for value in model.classes_],
+        "categories": [[str(value) for value in cats] for cats in encoder.categories_],
+        "categorical_columns": list(categorical_columns),
+        "info": info,
+    }
+
+
+def pack_scaler(scaler):
+    """scaler.pkl stores the mean and scale, not a scikit-learn object."""
+    return {
+        "mean": np.asarray(scaler.mean_, dtype=np.float64),
+        "scale": np.asarray(scaler.scale_, dtype=np.float64),
+    }
 
 
 def save_plot(fig, filename):
@@ -438,22 +469,22 @@ def train_and_save(prepared):
         "test_rows": int(len(prepared["X_test"])),
         "comparison": comparison.to_dict(orient="records"),
     }
-    # The encoder and score details travel inside model.pkl. scaler.pkl stays separate.
+    # Numbers only. Streamlit Cloud can open these files with a different scikit-learn version.
     joblib.dump(
-        {"model": best_model, "encoder": prepared["encoder"], "info": info},
+        pack_saved_model(best_model, prepared["encoder"], categorical_columns, info),
         MODEL_PATH,
     )
-    joblib.dump(prepared["scaler"], SCALER_PATH)
+    joblib.dump(pack_scaler(prepared["scaler"]), SCALER_PATH)
 
-    loaded = joblib.load(MODEL_PATH)
-    loaded_scaler = joblib.load(SCALER_PATH)
-    sample = transform_features(
-        prepared["X_test"].iloc[[0]],
-        loaded["encoder"],
-        loaded_scaler,
-        categorical_columns,
+    from app import churn_probability
+
+    sample_row = prepared["X_test"].iloc[0].to_dict()
+    sample_probability = churn_probability(
+        joblib.load(MODEL_PATH),
+        joblib.load(SCALER_PATH),
+        sample_row,
     )
-    reloaded_pred = int(loaded["model"].predict(sample)[0])
+    reloaded_pred = 1 if sample_probability >= 0.5 else 0
     print(f"\nSaved: {MODEL_PATH.name}, {SCALER_PATH.name}", flush=True)
     print(f"Reload check: {reloaded_pred} (1 = churn, 0 = stay)", flush=True)
     print("\nNext, run:  python app.py", flush=True)
